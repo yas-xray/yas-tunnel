@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v0.2.0}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -13,18 +13,19 @@ DATA=/var/lib/yas-tunnel
 BIN=/usr/local/bin/yas-tunnel
 PANEL="$DATA/panel"
 AGENT="$DATA/agent"
-MODE=${1:-panel}
+MODE=${1:-menu}
 if (( $# > 0 )); then shift; fi
 if [[ $EUID -ne 0 ]]; then echo "Run this installer with sudo or as root." >&2; exit 1; fi
 if [[ $(uname -s) != Linux ]] || ! command -v apt-get >/dev/null || ! command -v systemctl >/dev/null; then
   echo "This release targets Debian/Ubuntu with systemd." >&2; exit 1
 fi
 case "$(uname -m)" in x86_64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) echo "Unsupported CPU architecture." >&2;exit 1;; esac
-HOST='' OUTER='' USERNAME='admin' PANEL_PORT='' AGENT_PORT='' URL='' ID='' ENROLLMENT='' CA_HEX=''
+HOST='' OUTER='' OUTER6='' PANEL_PORT='' AGENT_PORT='' URL='' ID='' ENROLLMENT='' CA_HEX='' TLS_MODE=auto
 while (( $# )); do
     (( $# >= 2 )) || { echo "Missing value for $1" >&2; exit 1; }
     case "$1" in
-      --host) HOST=$2;; --outer) OUTER=$2;; --username) USERNAME=$2;;
+      --host) HOST=$2;; --outer) OUTER=$2;; --outer6) OUTER6=$2;; --username) :;;
+      --tls-mode) TLS_MODE=$2;;
       --port) PANEL_PORT=$2;; --agent-port) AGENT_PORT=$2;;
       --panel-url) URL=$2;; --id) ID=$2;; --enrollment) ENROLLMENT=$2;; --ca-hex) CA_HEX=$2;;
       *) echo "Unknown option: $1" >&2; exit 1;;
@@ -39,6 +40,13 @@ ask(){
   fi
   printf '%s' "$value"
 }
+if [[ "$MODE" == menu ]];then
+  printf '\nYAS TUNNEL\n%s\n\n1) Install web panel\n2) Update web panel\n3) Completely remove web panel\n\n' "$REPO"
+  case "$(ask 'Select an option [1-3]: ')" in
+    1) MODE=panel;; 2) MODE=update;; 3) MODE=uninstall;;
+    *) echo "No valid option selected.";exit 1;;
+  esac
+fi
 download() (
     local asset="yas-tunnel-linux-$ARCH" tmp
     tmp=$(mktemp -d)
@@ -52,8 +60,8 @@ download() (
     mv -f "$BIN.new" "$BIN"
 )
 choose_port(){
-  local candidate=$1
-  if [[ -z "$candidate" ]]; then "$BIN" pick-port; else "$BIN" pick-port --port "$candidate"; fi
+  local candidate=$1 family=${2:-4}
+  if [[ -z "$candidate" ]]; then "$BIN" pick-port --family "$family"; else "$BIN" pick-port --family "$family" --port "$candidate"; fi
 }
 agent_unit(){
   cat >/etc/systemd/system/yas-tunnel-agent.service <<UNIT
@@ -76,6 +84,51 @@ ReadWritePaths=$AGENT
 [Install]
 WantedBy=multi-user.target
 UNIT
+}
+retirement_units(){
+  install -d -m 0755 /usr/local/libexec
+  cat >/usr/local/libexec/yas-tunnel-retire <<'RETIRE'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+DATA=/var/lib/yas-tunnel
+AGENT="$DATA/agent"
+BIN=/usr/local/bin/yas-tunnel
+# Only a remote node with an authenticated, locally persisted retirement marker.
+[[ ! -e "$DATA/panel" && -f "$AGENT/retire.json" && -f "$AGENT/config.json" ]]
+systemctl stop yas-tunnel-agent.service
+systemctl disable yas-tunnel-agent.service
+"$BIN" cleanup --dir "$AGENT"
+# Acknowledge only after the agent has stopped and owned network resources are gone.
+# On failure leave the credential and marker intact for a safe retry.
+"$BIN" retire-ack --config "$AGENT/config.json"
+systemctl disable --now yas-tunnel-retire.path
+rm -f /etc/systemd/system/yas-tunnel-agent.service /etc/systemd/system/yas-tunnel-retire.path /etc/systemd/system/yas-tunnel-retire.service
+rm -f "$BIN" "$BIN.previous" "$BIN.new" /usr/local/libexec/yas-tunnel-retire
+rm -rf -- "$DATA"
+systemctl daemon-reload
+printf 'Remote node removed. Project: https://github.com/yas-xray/yas-tunnel\n'
+RETIRE
+  chmod 0700 /usr/local/libexec/yas-tunnel-retire
+  cat >/etc/systemd/system/yas-tunnel-retire.service <<'UNIT'
+[Unit]
+Description=yas-tunnel safe remote node removal
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/yas-tunnel-retire
+Restart=on-failure
+RestartSec=20
+UNIT
+  cat >/etc/systemd/system/yas-tunnel-retire.path <<'UNIT'
+[Unit]
+Description=Watch for authorized yas-tunnel retirement
+[Path]
+PathExists=/var/lib/yas-tunnel/agent/retire.json
+Unit=yas-tunnel-retire.service
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now yas-tunnel-retire.path
 }
 panel_unit(){
   cat >/etc/systemd/system/yas-tunnel-panel.service <<UNIT
@@ -112,59 +165,188 @@ start_units(){
 }
 certs(){
   local san
-  if [[ $HOST =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]];then san="IP:$HOST";else san="DNS:$HOST";fi
+  if [[ $HOST == *:* || $HOST =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]];then san="IP:$HOST";else san="DNS:$HOST";fi
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -sha256 -nodes -days 3650     -subj '/CN=yas-tunnel private CA' -addext 'basicConstraints=critical,CA:TRUE,pathlen:0'     -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$PANEL/ca-key.pem" -out "$PANEL/ca.pem" >/dev/null 2>&1
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes     -subj "/CN=$HOST" -keyout "$PANEL/key.pem" -out "$PANEL/server.csr" >/dev/null 2>&1
   printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n' "$san" > "$PANEL/extensions.cnf"
   openssl x509 -req -in "$PANEL/server.csr" -CA "$PANEL/ca.pem" -CAkey "$PANEL/ca-key.pem"     -CAcreateserial -out "$PANEL/cert.pem" -days 825 -sha256 -extfile "$PANEL/extensions.cnf" >/dev/null 2>&1
   rm -f "$PANEL/server.csr" "$PANEL/extensions.cnf"
 }
+display_host(){
+    if [[ $HOST == *:* ]]; then printf '[%s]' "$HOST"; else printf '%s' "$HOST"; fi
+}
+host_from_config(){
+    python3 - "$PANEL/panel.json" <<'PYHOST'
+import json,sys
+print(json.load(open(sys.argv[1]))["public_host"])
+PYHOST
+}
+safe_host(){
+    python3 - "$HOST" <<'PYVALID'
+import ipaddress,re,sys
+h=sys.argv[1]
+try: ipaddress.ip_address(h)
+except ValueError:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}",h) or h.endswith("."):sys.exit(1)
+PYVALID
+}
+is_public_ip(){
+    python3 - "$HOST" <<'PYIP'
+import ipaddress,sys
+try: sys.exit(0 if ipaddress.ip_address(sys.argv[1]).is_global else 1)
+except ValueError: sys.exit(1)
+PYIP
+}
+certbot_deploy_script(){
+  cat >"$DATA/acme-deploy.sh" <<'HOOK'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+PANEL=/var/lib/yas-tunnel/panel
+LINEAGE=/var/lib/yas-tunnel/acme/live/yas-tunnel-panel
+owner=yas-panel
+test -s "$LINEAGE/fullchain.pem"
+test -s "$LINEAGE/privkey.pem"
+openssl x509 -in "$LINEAGE/fullchain.pem" -noout -checkend 3600 >/dev/null
+a=$(openssl x509 -in "$LINEAGE/fullchain.pem" -pubkey -noout | openssl sha256)
+b=$(openssl pkey -in "$LINEAGE/privkey.pem" -pubout | openssl sha256)
+[[ "$a" == "$b" ]]
+cp -a "$PANEL/cert.pem" "$PANEL/.cert.previous"
+cp -a "$PANEL/key.pem" "$PANEL/.key.previous"
+install -m 0600 -o "$owner" -g "$owner" "$LINEAGE/fullchain.pem" "$PANEL/.cert.new"
+install -m 0600 -o "$owner" -g "$owner" "$LINEAGE/privkey.pem" "$PANEL/.key.new"
+mv -f "$PANEL/.cert.new" "$PANEL/cert.pem"
+mv -f "$PANEL/.key.new" "$PANEL/key.pem"
+if ! systemctl restart yas-tunnel-panel.service || ! sleep 2 || ! systemctl is-active --quiet yas-tunnel-panel.service;then
+    mv -f "$PANEL/.cert.previous" "$PANEL/cert.pem"
+    mv -f "$PANEL/.key.previous" "$PANEL/key.pem"
+    systemctl restart yas-tunnel-panel.service || true
+    exit 1
+fi
+rm -f "$PANEL/.cert.previous" "$PANEL/.key.previous"
+HOOK
+  chmod 0700 "$DATA/acme-deploy.sh"
+}
+enable_public_tls(){
+    [[ $TLS_MODE != private ]] || return 1
+    if ! is_public_ip;then echo "Public IP certificate unavailable for this address." >&2; return 1;fi
+    if [[ -n $(ss -H -ltn 'sport = :80' 2>/dev/null) ]];then
+        echo "TCP 80 is already in use; will not stop another service. Public IP certificate not requested." >&2;return 1
+    fi
+    if [[ ! -x "$DATA/acme-venv/bin/certbot" ]];then
+        apt-get install -y python3-venv || return 1
+        python3 -m venv "$DATA/acme-venv" || return 1
+        "$DATA/acme-venv/bin/pip" --disable-pip-version-check install 'certbot>=5.4,<6' || return 1
+    fi
+    local certbot="$DATA/acme-venv/bin/certbot"
+    install -d -m 0700 "$DATA/acme" "$DATA/acme-work" "$DATA/acme-logs" || return 1
+    certbot_deploy_script || return 1
+    timeout 240 "$certbot" certonly --standalone --ip-address "$HOST" --preferred-profile shortlived \
+      --cert-name yas-tunnel-panel --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring \
+      --config-dir "$DATA/acme" --work-dir "$DATA/acme-work" --logs-dir "$DATA/acme-logs" || return 1
+    cat >/etc/systemd/system/yas-tunnel-tls-renew.service <<UNIT
+[Unit]
+Description=Renew yas-tunnel public IP HTTPS certificate
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=$certbot renew --non-interactive --cert-name yas-tunnel-panel --config-dir $DATA/acme --work-dir $DATA/acme-work --logs-dir $DATA/acme-logs --deploy-hook $DATA/acme-deploy.sh
+UNIT
+    cat >/etc/systemd/system/yas-tunnel-tls-renew.timer <<UNIT
+[Unit]
+Description=Check yas-tunnel certificate renewal twice daily
+[Timer]
+OnCalendar=*-*-* 00,12:00:00
+RandomizedDelaySec=1800
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload || return 1
+    systemctl enable --now yas-tunnel-tls-renew.timer || return 1
+    "$DATA/acme-deploy.sh" || return 1
+    say "Public IP HTTPS certificate installed; renewal timer enabled."
+    return 0
+}
+private_tls_notice(){
+    echo "The panel uses its private CA. Don't bypass certificate warnings."
+    echo "Verify and trust only your own CA, or make TCP 80 reachable and run: bash yas-tunnel-install.sh tls"
+    printf 'CA file: %s/ca.pem\n' "$PANEL"
+    openssl x509 -in "$PANEL/ca.pem" -noout -fingerprint -sha256
+}
+agents_ready_for_tls(){
+    # Older agents trust only the deployment's private CA. Do not disconnect them.
+    python3 - "$PANEL/database.json" <<'PYAGENTS'
+import json,sys
+db=json.load(open(sys.argv[1]))
+old=[n["name"] for n in db["nodes"].values() if n.get("auth_hash") and not (n.get("report") or {}).get("supports_public_ca",False)]
+if old:
+    print("Update these enrolled agents and wait for their check-in before changing TLS:",", ".join(old))
+    sys.exit(1)
+PYAGENTS
+}
+
 case "$MODE" in
   panel|node)
     if [[ -e "$AGENT/config.json" || -e "$PANEL/panel.json" ]]; then echo "Already installed. Use update instead; existing settings were not changed." >&2;exit 1;fi
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y ca-certificates curl openssl iproute2 iputils-ping iperf3 kmod
+    apt-get install -y ca-certificates curl openssl iproute2 iputils-ping iperf3 kmod python3
     download
     install -d -m 0755 "$DATA"
     install -d -m 0700 "$AGENT"
     modprobe tun 2>/dev/null || true
     modprobe ip_gre 2>/dev/null || true
     modprobe fou 2>/dev/null || true
+    modprobe ip6_gre 2>/dev/null || true
+    modprobe fou6 2>/dev/null || true
     if [[ $MODE == panel ]];then
-      [[ -n "$HOST" ]] || HOST=$(ask 'Public panel IPv4 or DNS name: ')
-      [[ $HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$ ]] || { echo "Invalid host.";exit 1; }
-      [[ -n "$OUTER" ]] || OUTER=$(ask 'Main server tunnel IPv4 (Enter to use panel IPv4): ')
-      OUTER=${OUTER:-$HOST}
-      [[ -n "$PANEL_PORT" ]] || PANEL_PORT=$(ask 'Panel HTTPS port (Enter for automatic): ')
-      PANEL_PORT=$(choose_port "$PANEL_PORT")
-      [[ -n "$AGENT_PORT" ]] || AGENT_PORT=$(ask 'Local node port (Enter for automatic): ')
+      [[ "$TLS_MODE" == auto || "$TLS_MODE" == private ]] || { echo "Use --tls-mode auto or private.";exit 1; }
+      AUTO4=$("$BIN" detect-ip --family 4)
+      AUTO6=$("$BIN" detect-ip --family 6)
+      HOST=${HOST:-${AUTO4:-$AUTO6}}
+      [[ -n "$HOST" ]] || { echo "No public IP is assigned to this server. Use --host and --outer/--outer6 for a known endpoint.";exit 1; }
+      safe_host || { echo "Invalid host.";exit 1; }
+      if [[ -z "$AUTO4" && -z "$AUTO6" && -z "$OUTER" && -z "$OUTER6" ]];then
+        echo "No public address found for tunnels; specify --outer or --outer6.";exit 1
+      fi
+      family=4; [[ "$HOST" != *:* ]] || family=6
+      PANEL_PORT=$(choose_port "$PANEL_PORT" "$family")
+      chosen_agent_port=$AGENT_PORT
       AGENT_PORT=$(choose_port "$AGENT_PORT")
-      if [[ $AGENT_PORT == "$PANEL_PORT" ]];then echo "Panel and local node ports must differ.";exit 1;fi
+      if [[ $AGENT_PORT == "$PANEL_PORT" ]];then
+        [[ -z "$chosen_agent_port" ]] || { echo "Panel and local node ports must differ.";exit 1; }
+        while [[ $AGENT_PORT == "$PANEL_PORT" ]]; do AGENT_PORT=$(choose_port "");done
+      fi
       password=$("$BIN" generate-password)
       install -d -m 0700 "$PANEL"
       certs
-      YAS_ADMIN_PASSWORD="$password" "$BIN" init-panel --dir "$PANEL" --host "$HOST" --outer "$OUTER" --port "$PANEL_PORT" --agent-port "$AGENT_PORT" --username "$USERNAME" --cert "$PANEL/ca.pem"
+      args=(--dir "$PANEL" --host "$HOST" --port "$PANEL_PORT" --agent-port "$AGENT_PORT" --cert "$PANEL/ca.pem")
+      [[ -z "$OUTER" ]] || args+=(--outer "$OUTER")
+      [[ -z "$OUTER6" ]] || args+=(--outer6 "$OUTER6")
+      YAS_ADMIN_PASSWORD="$password" "$BIN" init-panel "${args[@]}"
       mv "$PANEL/local-agent.json" "$AGENT/config.json"
       # Keep the CA signing key outside the web service's writable directory.
       mv "$PANEL/ca-key.pem" "$DATA/ca-key.pem"
-      if ! id yas-panel >/dev/null 2>&1;then useradd --system --no-create-home --shell /usr/sbin/nologin yas-panel;fi
+      if ! id yas-panel >/dev/null 2>&1;then
+        useradd --system --no-create-home --shell /usr/sbin/nologin yas-panel
+        id -u yas-panel > "$DATA/panel-user-created"
+      fi
       chown -R yas-panel:yas-panel "$PANEL"
       panel_unit
       agent_unit
-      say "Panel configured; save these credentials before starting services"
-      printf 'Panel URL: https://%s:%s\nUsername: %s\nPassword: %s\nLocal node port: %s\n' "$HOST" "$PANEL_PORT" "$USERNAME" "$password" "$AGENT_PORT"
-      printf '\nPrivate CA: %s/ca.pem (verify fingerprint before trusting)\n' "$PANEL"
-      openssl x509 -in "$PANEL/ca.pem" -noout -fingerprint -sha256
+      say "Panel configured; save this password before starting services"
+      printf 'Panel URL: https://%s:%s\nPassword: %s\n' "$(display_host)" "$PANEL_PORT" "$password"
       printf 'Allow TCP %s in your host/cloud firewall if required.\n' "$PANEL_PORT"
       start_units yas-tunnel-panel.service yas-tunnel-agent.service
+      if ! enable_public_tls;then private_tls_notice;fi
       say "Panel installed"
     else
       [[ -n "$URL" && -n "$ID" && -n "$ENROLLMENT" && -n "$CA_HEX" ]] || { echo "Use the installation command generated in Nodes.";exit 1; }
-      [[ -n "$AGENT_PORT" ]] || AGENT_PORT=$(ask 'Node port (Enter for automatic): ')
-      AGENT_PORT=$(choose_port "$AGENT_PORT")
+      AGENT_PORT=$(choose_port "${AGENT_PORT:-$PANEL_PORT}")
       "$BIN" init-node --config "$AGENT/config.json" --panel-url "$URL" --id "$ID" --enrollment "$ENROLLMENT" --ca-hex "$CA_HEX" --port "$AGENT_PORT"
       agent_unit
+      retirement_units
       start_units yas-tunnel-agent.service
       say "Node service installed; check enrollment in the web panel"
       printf 'Node port: %s (local health + tunnel-only speed test)\nPanel: %s\n' "$AGENT_PORT" "$URL"
@@ -175,6 +357,7 @@ case "$MODE" in
     cp -a "$BIN" "$BIN.previous"
     download
     "$BIN" version
+    if [[ ! -e "$PANEL/panel.json" ]];then retirement_units;fi
     failed=0
     if [[ -e "$PANEL/panel.json" ]];then systemctl restart yas-tunnel-panel.service || failed=1;fi
     systemctl restart yas-tunnel-agent.service || failed=1
@@ -185,17 +368,47 @@ case "$MODE" in
     fi
     rm -f "$BIN.previous"
     say 'Update installed; verify all tunnel endpoints in the panel.'
+    if [[ -e "$PANEL/panel.json" ]];then
+      HOST=$(host_from_config)
+      printf 'Panel URL: https://%s:%s\n' "$(display_host)" "$(python3 -c 'import json; print(json.load(open("/var/lib/yas-tunnel/panel/panel.json"))["bind_port"])')"
+      echo "Your existing password is unchanged; username is no longer required."
+      if [[ "$TLS_MODE" != private ]] && ! systemctl is-active --quiet yas-tunnel-tls-renew.timer;then
+        sleep 6
+        if agents_ready_for_tls;then
+          if ! enable_public_tls;then private_tls_notice;fi
+        fi
+      fi
+    fi
+    ;;
+  tls)
+    [[ -e "$PANEL/panel.json" && -x "$BIN" ]] || { echo "Panel not installed.";exit 1; }
+    [[ $("$BIN" tls-capability) == public-ca-v1 ]] || { echo "Update yas-tunnel before migrating TLS.";exit 1; }
+    HOST=$(host_from_config)
+    agents_ready_for_tls
+    enable_public_tls || { private_tls_notice;exit 1; }
     ;;
   uninstall)
-    answer=$(ask 'Remove yas-tunnel services and configurations permanently? Type YES: ')
+    [[ -e "$PANEL/panel.json" ]] || { echo "No web panel installed. Remove a remote node through its panel.";exit 1; }
+    answer=$(ask 'Remove this panel, all associated tunnels and remote nodes permanently? Type YES: ')
     [[ $answer == YES ]] || { echo "Cancelled.";exit 1; }
-    systemctl disable --now yas-tunnel-agent.service yas-tunnel-panel.service 2>/dev/null || true
-    if [[ -x "$BIN" && -d "$AGENT" ]];then "$BIN" cleanup --dir "$AGENT";fi
-    rm -f /etc/systemd/system/yas-tunnel-agent.service /etc/systemd/system/yas-tunnel-panel.service "$BIN" "$BIN.previous"
+    [[ -x "$BIN" && -e "$AGENT/config.json" ]] || { echo "Missing local agent configuration. Repair or update before removal.";exit 1; }
+    # Keep panel online until both endpoints and all other nodes acknowledge cleanup.
+    "$BIN" shutdown-network --config "$AGENT/config.json"
+    systemctl disable --now yas-tunnel-tls-renew.timer 2>/dev/null || true
+    systemctl stop yas-tunnel-tls-renew.service 2>/dev/null || true
+    systemctl disable --now yas-tunnel-agent.service
+    "$BIN" cleanup --dir "$AGENT"
+    systemctl disable --now yas-tunnel-panel.service
+    # Remove only our dedicated units/files, never shared packages or arbitrary routes.
+    systemctl disable --now yas-tunnel-retire.path 2>/dev/null || true
+    rm -f /etc/systemd/system/yas-tunnel-agent.service /etc/systemd/system/yas-tunnel-panel.service /etc/systemd/system/yas-tunnel-tls-renew.service /etc/systemd/system/yas-tunnel-tls-renew.timer /etc/systemd/system/yas-tunnel-retire.path /etc/systemd/system/yas-tunnel-retire.service "$BIN" "$BIN.previous" "$BIN.new" /usr/local/libexec/yas-tunnel-retire
+    if [[ -f "$DATA/panel-user-created" ]] && [[ "$(id -u yas-panel 2>/dev/null)" == "$(cat "$DATA/panel-user-created")" ]];then
+      userdel yas-panel
+    fi
     rm -rf -- "$DATA"
     systemctl daemon-reload
-    say 'Uninstalled yas-tunnel'
+    say 'Uninstalled yas-tunnel and its managed network resources'
     ;;
-  *) echo "Usage: install.sh panel | node | update | uninstall";exit 1;;
+  *) echo "Usage: install.sh [panel | node | update | tls | uninstall]";exit 1;;
 esac
 printf '\nProject: %s\n' "$REPO"

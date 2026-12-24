@@ -2,14 +2,15 @@
 
 Centralized web management for Linux tunnels.
 
-> **Development preview (v0.1.0)** — install commands require release assets to be
+> **Development preview (v0.2.0)** — install commands require release assets to be
 > published first. Test on disposable servers before using on a live network.
 
 ## Features
 - English web panel with light and dark themes
 - Local and remote nodes; direct node-to-node data paths
-- Linux GRE Raw and GRE over UDP (FOU)
-- TCP-based TUN with selectable Direct or Reverse connection direction
+- Linux GRE Raw and GRE over UDP (FOU) with IPv4/IPv6 outer addresses
+- TCP-based TUN with selectable Direct or Reverse connection direction and IPv4/IPv6 outer addresses
+- Password-only sign-in and automatic node address detection
 - Random private /30 allocation with conflict checks, or manual selection
 - TCP and UDP single-port forwarding
 - Tunnel throughput tests: one and eight streams, both directions, latency and loss
@@ -18,31 +19,44 @@ Centralized web management for Linux tunnels.
 
 ## Install
 
-Requirements: Debian/Ubuntu, systemd, root/sudo, an assigned IPv4 address, compatible
+Requirements: Debian/Ubuntu, systemd, root/sudo, an assigned public IPv4 or IPv6 address, compatible
 Linux networking modules. Build artifacts target amd64 and arm64; see the release.
 Download the installer and inspect it before running it.
 
 ```bash
 curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
 less yas-tunnel-install.sh
-sudo bash yas-tunnel-install.sh panel
+sudo bash yas-tunnel-install.sh
 ```
 
-Enter your panel IPv4/DNS name and the main server's IPv4 endpoint. Leave the panel
-and local node ports blank to allocate free local TCP ports. The installer prints
-the HTTPS address, generated login credentials, private CA fingerprint, and project link.
+The English menu provides **Install web panel**, **Update web panel**, and **Completely remove web panel**. Direct subcommands remain supported for automation and node enrollment.
 
-The panel uses a private TLS CA. Obtain its CA certificate via your trusted SSH
-connection, verify its fingerprint, then configure trust on your administration device
-before entering credentials. Do not ignore a certificate mismatch. The panel CA
-certificate is at `/var/lib/yas-tunnel/panel/ca.pem` on the main server.
+The installer detects public addresses assigned to the host without an external IP lookup
+service; it prefers IPv4 for the panel URL when available. It allocates free local TCP ports
+and generates a strong random password. No username or installation prompts are required.
+Explicit overrides remain available: `--host`, `--outer`, `--outer6`, `--port`, and `--agent-port`.
+When public addresses cannot be detected (for example a NAT-only host), supply the correct
+explicit address. Automatic detection does not discover addresses assigned only at a NAT gateway.
+
+For an IP-only HTTPS panel, installation attempts a public short-lived IP certificate with
+Certbot/Let's Encrypt. Certificate issuance and renewal require TCP port 80 to be free and
+reachable from the Internet. The installer will not stop another web service or modify the
+firewall. It uses standard package dependencies, including Certbot from PyPI, not other tunnel
+projects. When issuance succeeds, a systemd timer checks renewal twice daily.
+The public IP is recorded in certificate transparency logs.
+
+If issuance is unavailable, the panel uses its own private CA. Obtain its CA certificate via
+your trusted SSH connection and verify the fingerprint before trusting it; do not bypass the
+browser certificate warning. This certificate is stored at
+`/var/lib/yas-tunnel/panel/ca.pem` on the main server.
+The explicit `--tls-mode private` installation flag skips public issuance.
 
 ## Connect a node
 
-In the panel, open **Nodes → Add node**, enter the remote server's name and IPv4,
-then copy its generated install command and run it on that server. Enter a node port
-or leave it blank to select a free local TCP port. The agent enrolls using a single-use
-credential and verifies the panel's private CA. Keep the command private.
+In the panel, open **Nodes → Add node**, enter the remote server's name, and optionally
+its public IPv4/IPv6 addresses, or leave both blank for authenticated agent detection.
+Copy its generated command and run it on that server. The node port is chosen automatically unless overridden. The agent enrolls using a single-use
+credential and verifies the panel's HTTPS hostname against public CA roots or the deployment's private CA. Keep the command private.
 
 The node uses outbound HTTPS for management. Its configured node port is for local
 health and tunnel-bound speed test listeners, not an incoming web management API.
@@ -52,11 +66,11 @@ rules. Free local ports are not necessarily reachable externally.
 
 ## Create and use a tunnel
 In **Tunnels → New tunnel**, choose two enrolled nodes and a transport:
-- **Raw**: kernel GRE, IP protocol 47, no TCP/UDP tunnel port.
-- **UDP**: kernel GRE encapsulated with FOU (UDP).
+- **Raw**: kernel GRE or ip6gre, IP protocol 47, no TCP/UDP tunnel port.
+- **UDP**: kernel GRE encapsulated with FOU (UDP), including FOU6 where supported.
 - **TCP**: a separate TCP-based TUN driver, not native GRE. Choose which endpoint dials.
 
-A private /30 is randomly selected if omitted. If a node detects an overlap, choose
+Choose an outer address family (Auto prefers IPv4, IPv6 uses both peers' public IPv6 addresses). Optional per-tunnel IP overrides take precedence over detected node addresses; the selected addresses stay fixed for that tunnel. The inner network remains private IPv4: a /30 is randomly selected if omitted. If a node detects an overlap, choose
 a different unused network. Forward ports are routed to services listening on the
 other endpoint's tunnel IP. For public forwarding, restrict source addresses using
 your firewall. Application-level forwarding does not preserve the original client IP.
@@ -84,9 +98,13 @@ this repository and checked against its SHA-256 manifest.
 ```bash
 curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
 sudo bash yas-tunnel-install.sh update
+# After all enrolled nodes are on v0.2.0, enable trusted IP TLS on an existing panel:
+sudo bash yas-tunnel-install.sh tls
 # To remove services AND settings (confirmation required):
 sudo bash yas-tunnel-install.sh uninstall
 ```
+
+Deletion is coordinated by the panel. Deleting a tunnel disables its forwarding and speed-test jobs, and retains its record until both nodes acknowledge removal of owned network resources. Removing a node also requests removal of its associated tunnels, waits for all endpoints, then stops the remote agent and removes its dedicated systemd units, binary, and data. A disconnected or old agent cannot confirm cleanup until it is reachable and updated. Full panel removal keeps the panel running until all managed remote nodes and tunnel endpoints acknowledge cleanup, and requires explicit confirmation. Shared OS packages, unrelated interfaces/routes/firewall rules and system audit logs are not deleted.
 
 Export a sensitive settings backup in **Settings**; for disaster recovery, also
 preserve the complete private directory `/var/lib/yas-tunnel` securely. The development
