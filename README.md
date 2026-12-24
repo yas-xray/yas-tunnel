@@ -2,7 +2,7 @@
 
 Centralized web management for Linux tunnels.
 
-> **Development preview (v0.2.1)** — install commands require release assets to be
+> **Development preview (v0.3.0)** — install commands require release assets to be
 > published first. Test on disposable servers before using on a live network.
 
 ## Features
@@ -79,11 +79,20 @@ GRE and FOU payloads are **not encrypted**. TCP TUN authenticates the peer witho
 encrypting the traffic. Management communication is independently encrypted.
 Do not assume the tunnel provides confidentiality or anonymity.
 
+## Optional performance profile
+
+On each installed server, run `sudo bash yas-tunnel-install.sh tune` and confirm
+with YES to enable the host-wide TCP profile (BBR when available, FQ default qdisc,
+RAM-aware buffers up to 64 MiB, MTU probing and queue settings).
+It affects other services and does not guarantee higher throughput. Existing active
+qdiscs, routes and firewall rules are not replaced. Use
+`sudo bash yas-tunnel-install.sh restore-tuning` to restore managed values.
+Uninstall also attempts to restore the profile before deleting its snapshot.
+
 ## Speed tests and recovery
 
 A test runs ICMP measurements over the direct and tunnel paths, and four iperf3
-throughput runs (one/eight parallel streams in each direction). Expect real bandwidth
-usage. Results are saved in the panel. The variation reported by ping is ICMP RTT
+throughput runs (one stream for 5 seconds and eight streams for 10 seconds in each direction). The origin is selected automatically from the tunnel configuration. The panel displays progress and can cancel tests; concurrent tests sharing an endpoint are rejected. The receiver-confirmed throughput is saved in the panel. Expect real bandwidth usage. The variation reported by ping is ICMP RTT
 variation, not UDP one-way jitter.
 
 Safe Auto Mode checks and restores owned interface configuration with a cooldown.
@@ -98,7 +107,7 @@ this repository and checked against its SHA-256 manifest.
 ```bash
 curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
 sudo bash yas-tunnel-install.sh update
-# After all enrolled nodes are on v0.2.1, enable trusted IP TLS on an existing panel:
+# After all enrolled nodes are on v0.3.0, enable trusted IP TLS on an existing panel:
 sudo bash yas-tunnel-install.sh tls
 # To remove services AND settings (confirmation required):
 sudo bash yas-tunnel-install.sh uninstall

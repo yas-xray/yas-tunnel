@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v0.2.1}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v0.3.0}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -107,6 +107,7 @@ BIN=/usr/local/bin/yas-tunnel
 systemctl stop yas-tunnel-agent.service
 systemctl disable yas-tunnel-agent.service
 "$BIN" cleanup --dir "$AGENT"
+if [[ -f "$DATA/performance-state.json" ]];then python3 "$DATA/performance.py" restore;fi
 # Acknowledge only after the agent has stopped and owned network resources are gone.
 # On failure leave the credential and marker intact for a safe retry.
 "$BIN" retire-ack --config "$AGENT/config.json"
@@ -411,6 +412,22 @@ case "$MODE" in
     agents_ready_for_tls
     enable_public_tls || { private_tls_notice;exit 1; }
     ;;
+  tune)
+    [[ -x "$BIN" && -f "$AGENT/config.json" ]] || { echo "Install yas-tunnel first.";exit 1; }
+    [[ ! -e "$DATA/performance-state.json" ]] || { echo "A profile already exists. Restore it first.";exit 1; }
+    echo "This changes host-wide TCP settings, including other services. Existing active qdiscs are not replaced."
+    [[ "$(ask 'Apply optional tuning? Type YES: ')" == YES ]] || { echo "Cancelled.";exit 1; }
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/yas-xray/yas-tunnel/v0.3.0/network-tuning.py" -o "$tmp/performance.py"
+    printf '%s  %s\n' 'a3a980e1f7dd797401df0596652bd618b962c7848ddca2c360f4d9afa31f6635' "$tmp/performance.py" | sha256sum --strict -c -
+    install -m 0700 "$tmp/performance.py" "$DATA/performance.py"
+    python3 "$DATA/performance.py" apply
+    ;;
+  restore-tuning)
+    [[ -f "$DATA/performance-state.json" ]] || { echo "No managed tuning profile.";exit 0; }
+    python3 "$DATA/performance.py" restore
+    ;;
   remove-node)
     [[ -x "$BIN" && -f "$AGENT/config.json" && ! -e "$PANEL/panel.json" ]] || { echo "This command is only for a remote node.";exit 1; }
     answer=$(ask 'Remove this node and its managed tunnels from both endpoints? Type YES: ')
@@ -430,6 +447,7 @@ case "$MODE" in
     systemctl stop yas-tunnel-tls-renew.service 2>/dev/null || true
     systemctl disable --now yas-tunnel-agent.service
     "$BIN" cleanup --dir "$AGENT"
+    if [[ -f "$DATA/performance-state.json" ]];then python3 "$DATA/performance.py" restore;fi
     systemctl disable --now yas-tunnel-panel.service
     # Remove only our dedicated units/files, never shared packages or arbitrary routes.
     systemctl disable --now yas-tunnel-retire.path 2>/dev/null || true
@@ -441,6 +459,6 @@ case "$MODE" in
     systemctl daemon-reload
     say 'Uninstalled yas-tunnel and its managed network resources'
     ;;
-  *) echo "Usage: install.sh [panel | node | update | tls | remove-node | uninstall]";exit 1;;
+  *) echo "Usage: install.sh [panel | node | update | tls | tune | restore-tuning | remove-node | uninstall]";exit 1;;
 esac
 printf '\nProject: %s\n' "$REPO"
