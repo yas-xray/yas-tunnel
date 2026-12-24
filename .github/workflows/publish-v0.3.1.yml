@@ -1,0 +1,21 @@
+name: Publish v0.3.1
+on:
+  push:
+    branches: [delivery-v0.3.1]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat release-bundle/part-* > release.zip
+          sha256sum --strict -c release-bundle/archive.sha256
+          unzip -q release.zip -d dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          gh release create v0.3.1 dist/SHA256SUMS dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 --target 104cf2e4e2f20dd0b6b6a0311473ab398e7faa9d --prerelease --title "yas-tunnel v0.3.1" --notes "Development preview: global host optimization for all nodes, speed-test history clearing, pink theme, quiet installer progress, and memory-only secure session fallback."
