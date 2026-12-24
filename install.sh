@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v0.2.0}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v0.2.1}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -41,11 +41,20 @@ ask(){
   printf '%s' "$value"
 }
 if [[ "$MODE" == menu ]];then
-  printf '\nYAS TUNNEL\n%s\n\n1) Install web panel\n2) Update web panel\n3) Completely remove web panel\n\n' "$REPO"
-  case "$(ask 'Select an option [1-3]: ')" in
-    1) MODE=panel;; 2) MODE=update;; 3) MODE=uninstall;;
-    *) echo "No valid option selected.";exit 1;;
-  esac
+  if [[ -f "$AGENT/config.json" && ! -f "$PANEL/panel.json" ]];then
+    printf '\nYAS TUNNEL · NODE\n%s\n\n1) Update node\n2) Remove this node safely\n\n' "$REPO"
+    case "$(ask 'Select an option [1-2]: ')" in
+      1) MODE=update;; 2) MODE=remove-node;;
+      *) echo "No valid option selected.";exit 1;;
+    esac
+  else
+    printf '\nYAS TUNNEL\n%s\n\n1) Install web panel\n2) Update web panel\n3) Completely remove web panel\n\n' "$REPO"
+    case "$(ask 'Select an option [1-3]: ')" in
+      1) MODE=panel; [[ -n $PANEL_PORT ]] || PANEL_PORT=$(ask 'Panel HTTPS port [Enter = auto]: ');;
+      2) MODE=update;; 3) MODE=uninstall;;
+      *) echo "No valid option selected.";exit 1;;
+    esac
+  fi
 fi
 download() (
     local asset="yas-tunnel-linux-$ARCH" tmp
@@ -240,9 +249,24 @@ enable_public_tls(){
     local certbot="$DATA/acme-venv/bin/certbot"
     install -d -m 0700 "$DATA/acme" "$DATA/acme-work" "$DATA/acme-logs" || return 1
     certbot_deploy_script || return 1
-    timeout 240 "$certbot" certonly --standalone --ip-address "$HOST" --preferred-profile shortlived \
-      --cert-name yas-tunnel-panel --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring \
-      --config-dir "$DATA/acme" --work-dir "$DATA/acme-work" --logs-dir "$DATA/acme-logs" || return 1
+    local attempt_log
+    attempt_log=$(mktemp)
+    local cert_args=(certonly --standalone --ip-address "$HOST" --preferred-profile shortlived
+      --cert-name yas-tunnel-panel --non-interactive --agree-tos --register-unsafely-without-email --keep-until-expiring
+      --config-dir "$DATA/acme" --work-dir "$DATA/acme-work" --logs-dir "$DATA/acme-logs")
+    if ! timeout 240 "$certbot" "${cert_args[@]}" >"$attempt_log" 2>&1;then
+        cat "$attempt_log"
+        if grep -qi 'No such authorization' "$attempt_log";then
+            echo "ACME authorization was not found. Retrying once in 15 seconds."
+            sleep 15
+            timeout 240 "$certbot" "${cert_args[@]}" || { rm -f "$attempt_log"; return 1; }
+        else
+            rm -f "$attempt_log"; return 1
+        fi
+    else
+        cat "$attempt_log"
+    fi
+    rm -f "$attempt_log"
     cat >/etc/systemd/system/yas-tunnel-tls-renew.service <<UNIT
 [Unit]
 Description=Renew yas-tunnel public IP HTTPS certificate
@@ -269,7 +293,7 @@ UNIT
     return 0
 }
 private_tls_notice(){
-    echo "The panel uses its private CA. Don't bypass certificate warnings."
+    echo "The panel is HTTPS-only, but the browser may not trust its private CA. Do not bypass certificate warnings."
     echo "Verify and trust only your own CA, or make TCP 80 reachable and run: bash yas-tunnel-install.sh tls"
     printf 'CA file: %s/ca.pem\n' "$PANEL"
     openssl x509 -in "$PANEL/ca.pem" -noout -fingerprint -sha256
@@ -367,7 +391,7 @@ case "$MODE" in
       echo "Update failed; previous executable restored. Inspect service logs." >&2;exit 1
     fi
     rm -f "$BIN.previous"
-    say 'Update installed; verify all tunnel endpoints in the panel.'
+    say 'Update installed. Existing configuration and node credentials retained; tunnel connectivity may briefly restart.'
     if [[ -e "$PANEL/panel.json" ]];then
       HOST=$(host_from_config)
       printf 'Panel URL: https://%s:%s\n' "$(display_host)" "$(python3 -c 'import json; print(json.load(open("/var/lib/yas-tunnel/panel/panel.json"))["bind_port"])')"
@@ -386,6 +410,14 @@ case "$MODE" in
     HOST=$(host_from_config)
     agents_ready_for_tls
     enable_public_tls || { private_tls_notice;exit 1; }
+    ;;
+  remove-node)
+    [[ -x "$BIN" && -f "$AGENT/config.json" && ! -e "$PANEL/panel.json" ]] || { echo "This command is only for a remote node.";exit 1; }
+    answer=$(ask 'Remove this node and its managed tunnels from both endpoints? Type YES: ')
+    [[ $answer == YES ]] || { echo "Cancelled.";exit 1; }
+    "$BIN" request-node-removal --config "$AGENT/config.json"
+    say 'Removal requested. The node stays online until all involved servers acknowledge tunnel cleanup.'
+    echo 'If a peer is offline, reconnect it. This node will uninstall itself automatically when safe.'
     ;;
   uninstall)
     [[ -e "$PANEL/panel.json" ]] || { echo "No web panel installed. Remove a remote node through its panel.";exit 1; }
@@ -409,6 +441,6 @@ case "$MODE" in
     systemctl daemon-reload
     say 'Uninstalled yas-tunnel and its managed network resources'
     ;;
-  *) echo "Usage: install.sh [panel | node | update | tls | uninstall]";exit 1;;
+  *) echo "Usage: install.sh [panel | node | update | tls | remove-node | uninstall]";exit 1;;
 esac
 printf '\nProject: %s\n' "$REPO"

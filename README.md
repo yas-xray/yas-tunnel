@@ -2,7 +2,7 @@
 
 Centralized web management for Linux tunnels.
 
-> **Development preview (v0.2.0)** — install commands require release assets to be
+> **Development preview (v0.2.1)** — install commands require release assets to be
 > published first. Test on disposable servers before using on a live network.
 
 ## Features
@@ -98,7 +98,7 @@ this repository and checked against its SHA-256 manifest.
 ```bash
 curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
 sudo bash yas-tunnel-install.sh update
-# After all enrolled nodes are on v0.2.0, enable trusted IP TLS on an existing panel:
+# After all enrolled nodes are on v0.2.1, enable trusted IP TLS on an existing panel:
 sudo bash yas-tunnel-install.sh tls
 # To remove services AND settings (confirmation required):
 sudo bash yas-tunnel-install.sh uninstall
@@ -118,3 +118,9 @@ private keys and tunnel secrets; never upload it publicly.
 The core source is maintained separately. Only release assets, installer and
 documentation are intended for public distribution. The maintainer must choose
 release terms and review upstream dependency licenses before distribution.
+
+### 0.2.1
+- IPv6 GRE-over-UDP option corrected; new tunnels inspect both nodes for occupied private networks, GRE keys, and ports. The automatic /30 avoids detected private ranges. External resources are never intentionally removed or overwritten.
+- Responsive mobile panels, focused tunnel setup and on-demand diagnostics. Optional node and panel ports; leave blank to choose an available port.
+- Node terminal removal: download the current installer, run it on a remote node, and choose **Remove this node safely** (or run `sudo bash yas-tunnel-install.sh remove-node`). The panel and all affected peers must confirm cleanup before self-uninstallation.
+- Updates retain the database, node identities and plans, but restarting the services may briefly interrupt traffic. Update every node as well as the panel. HTTPS remains mandatory; browser trust requires a valid public certificate or a verified trusted private CA.
