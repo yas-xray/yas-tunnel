@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v0.3.1}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v1.0.0}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -107,7 +107,7 @@ install_performance() (
     local tmp
     tmp=$(mktemp -d)
     trap 'rm -rf -- "${tmp:-}"' EXIT
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/yas-xray/yas-tunnel/v0.3.1/network-tuning.py" -o "$tmp/performance.py"
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/yas-xray/yas-tunnel/v1.0.0/network-tuning.py" -o "$tmp/performance.py"
     printf '%s  %s\n' 'dd99ca640869581a8a41a7b7ceb32e7519fda9e1d8e5552d6beb49f8c29978b0' "$tmp/performance.py" | sha256sum --strict -c -
     install -d -m 0755 "$DATA"
     install -m 0700 "$tmp/performance.py" "$DATA/performance.py.new"

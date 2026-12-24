@@ -2,7 +2,7 @@
 
 Centralized web management for Linux tunnels.
 
-> **Development preview (v0.3.1)** — install commands require release assets to be
+> **Release v1.0.0** — install commands require release assets to be
 > published first. Test on disposable servers before using on a live network.
 
 ## Features
@@ -109,7 +109,7 @@ this repository and checked against its SHA-256 manifest.
 ```bash
 curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
 sudo bash yas-tunnel-install.sh update
-# After all enrolled nodes are on v0.3.1, enable trusted IP TLS on an existing panel:
+# After all enrolled nodes are on v1.0.0, enable trusted IP TLS on an existing panel:
 sudo bash yas-tunnel-install.sh tls
 # To remove services AND settings (confirmation required):
 sudo bash yas-tunnel-install.sh uninstall
