@@ -1,0 +1,27 @@
+name: Publish 0.2.1 release
+on:
+  push:
+    branches: [delivery-v0.2.1]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify the tested release archive
+        run: |
+          set -euo pipefail
+          cat release-bundle/part-* > release.zip
+          sha256sum --strict -c release-bundle/archive.sha256
+          unzip -q release.zip -d dist
+          cd dist
+          sha256sum --strict -c SHA256SUMS
+          test -s THIRD-PARTY-NOTICES-amd64.tar.gz
+          test -s THIRD-PARTY-NOTICES-arm64.tar.gz
+      - name: Publish verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.2.1 dist/SHA256SUMS dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 --target 5f8b956365b880ca33ff6f7bfa2fb1a47eba4765 --prerelease --title "yas-tunnel v0.2.1" --notes "Development preview: IPv6 FOU correction, network coexistence checks, responsive panel, optional ports and safe self-removal. Update the panel and all nodes. Existing configuration is retained; services may restart. Verify kernel interoperability on your actual servers."
