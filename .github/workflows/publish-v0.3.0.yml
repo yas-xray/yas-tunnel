@@ -1,0 +1,21 @@
+name: Publish v0.3.0
+on:
+  push:
+    branches: [delivery-v0.3.0]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat release-bundle/part-* > release.zip
+          sha256sum --strict -c release-bundle/archive.sha256
+          unzip -q release.zip -d dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          gh release create v0.3.0 dist/SHA256SUMS dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 --target ae8c347d9e630994f1900130fd6f0fbdd4fd2f7c --prerelease --title "yas-tunnel v0.3.0" --notes "Development preview: cancellable bidirectional throughput tests, automatic test direction, updated interface and optional host performance profile."
