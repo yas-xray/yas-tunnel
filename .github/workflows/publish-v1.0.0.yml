@@ -1,0 +1,21 @@
+name: Publish v1.0.0
+on:
+  push:
+    branches: [delivery-v1.0.0]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat release-bundle/part-* > release.zip
+          sha256sum --strict -c release-bundle/archive.sha256
+          unzip -q release.zip -d dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          gh release create v1.0.0 dist/SHA256SUMS dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 --target cf3f085a2cb0e1a7d759e5b4df8d6e7b85c4ec35 --title "yas-tunnel v1.0.0" --notes "Red interface, recovery under settings, simplified optimization status and compact speed test results. Existing v0.3.1 configurations remain compatible."
