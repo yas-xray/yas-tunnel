@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v0.3.0}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v0.3.1}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -56,6 +56,41 @@ if [[ "$MODE" == menu ]];then
     esac
   fi
 fi
+# Show completed milestones instead of package manager / certificate output.
+# Keep diagnostics private; never print them automatically.
+progress(){
+    local percent=$1 filled empty
+    printf -v filled '%*s' "$((percent * 30 / 100))" ''
+    printf -v empty '%*s' "$((30 - percent * 30 / 100))" ''
+    if [[ -t 3 ]];then
+        printf '\rYAS TUNNEL  [%s%s] %3d%%' "${filled// /#}" "${empty// /-}" "$percent" >&3
+        [[ $percent != 100 ]] || printf '\n' >&3
+    else
+        printf 'YAS TUNNEL  [%s%s] %3d%%\n' "${filled// /#}" "${empty// /-}" "$percent" >&3
+    fi
+}
+quiet_failure(){
+    local rc=$?
+    if (( rc != 0 ));then
+        printf '\nOperation failed. Private diagnostic log: %s\n' "$RUN_LOG" >&4
+        if [[ "$MODE" == panel && -n ${password:-} && -f "$PANEL/panel.json" ]];then
+            printf 'Panel setup began; save these credentials in case recovery is needed.\nPanel URL: https://%s:%s\nPassword: %s\n' "$(display_host)" "$PANEL_PORT" "$password" >&3
+        fi
+    fi
+}
+quiet_start(){
+    RUN_LOG=$(mktemp /var/log/yas-tunnel-install.XXXXXXXX.log)
+    chmod 0600 "$RUN_LOG"
+    exec 3>&1 4>&2
+    trap quiet_failure EXIT
+    exec >>"$RUN_LOG" 2>&1
+    progress 0
+}
+quiet_finish(){
+    progress 100
+    exec 1>&3 2>&4 3>&- 4>&-
+    trap - EXIT
+}
 download() (
     local asset="yas-tunnel-linux-$ARCH" tmp
     tmp=$(mktemp -d)
@@ -68,6 +103,38 @@ download() (
     install -m 0755 "$tmp/$asset" "$BIN.new"
     mv -f "$BIN.new" "$BIN"
 )
+install_performance() (
+    local tmp
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "${tmp:-}"' EXIT
+    curl -fsSL --retry 3 "https://raw.githubusercontent.com/yas-xray/yas-tunnel/v0.3.1/network-tuning.py" -o "$tmp/performance.py"
+    printf '%s  %s\n' 'dd99ca640869581a8a41a7b7ceb32e7519fda9e1d8e5552d6beb49f8c29978b0' "$tmp/performance.py" | sha256sum --strict -c -
+    install -d -m 0755 "$DATA"
+    install -m 0700 "$tmp/performance.py" "$DATA/performance.py.new"
+    mv -f "$DATA/performance.py.new" "$DATA/performance.py"
+)
+performance_units(){
+    cat >/etc/systemd/system/yas-tunnel-performance.service <<UNIT
+[Unit]
+Description=yas-tunnel apply authorized network optimization policy
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 $DATA/performance.py sync
+TimeoutStartSec=90
+UNIT
+    cat >/etc/systemd/system/yas-tunnel-performance.path <<UNIT
+[Unit]
+Description=Watch yas-tunnel network optimization policy
+[Path]
+PathChanged=$AGENT/performance-request.json
+Unit=yas-tunnel-performance.service
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now yas-tunnel-performance.path
+}
 choose_port(){
   local candidate=$1 family=${2:-4}
   if [[ -z "$candidate" ]]; then "$BIN" pick-port --family "$family"; else "$BIN" pick-port --family "$family" --port "$candidate"; fi
@@ -107,7 +174,10 @@ BIN=/usr/local/bin/yas-tunnel
 systemctl stop yas-tunnel-agent.service
 systemctl disable yas-tunnel-agent.service
 "$BIN" cleanup --dir "$AGENT"
+systemctl disable --now yas-tunnel-performance.path 2>/dev/null || true
+systemctl stop yas-tunnel-performance.service 2>/dev/null || true
 if [[ -f "$DATA/performance-state.json" ]];then python3 "$DATA/performance.py" restore;fi
+rm -f /etc/systemd/system/yas-tunnel-performance.path /etc/systemd/system/yas-tunnel-performance.service
 # Acknowledge only after the agent has stopped and owned network resources are gone.
 # On failure leave the credential and marker intact for a safe retry.
 "$BIN" retire-ack --config "$AGENT/config.json"
@@ -314,12 +384,17 @@ PYAGENTS
 case "$MODE" in
   panel|node)
     if [[ -e "$AGENT/config.json" || -e "$PANEL/panel.json" ]]; then echo "Already installed. Use update instead; existing settings were not changed." >&2;exit 1;fi
+    quiet_start
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y ca-certificates curl openssl iproute2 iputils-ping iperf3 kmod python3
-    download
+    progress 25
     install -d -m 0755 "$DATA"
     install -d -m 0700 "$AGENT"
+    install_performance
+    download
+    performance_units
+    progress 50
     modprobe tun 2>/dev/null || true
     modprobe ip_gre 2>/dev/null || true
     modprobe fou 2>/dev/null || true
@@ -360,28 +435,36 @@ case "$MODE" in
       chown -R yas-panel:yas-panel "$PANEL"
       panel_unit
       agent_unit
-      say "Panel configured; save this password before starting services"
-      printf 'Panel URL: https://%s:%s\nPassword: %s\n' "$(display_host)" "$PANEL_PORT" "$password"
-      printf 'Allow TCP %s in your host/cloud firewall if required.\n' "$PANEL_PORT"
+      progress 70
       start_units yas-tunnel-panel.service yas-tunnel-agent.service
-      if ! enable_public_tls;then private_tls_notice;fi
-      say "Panel installed"
+      progress 85
+      private_notice=0
+      if ! enable_public_tls;then private_notice=1;fi
+      quiet_finish
+      printf 'Panel URL: https://%s:%s\nPassword: %s\n' "$(display_host)" "$PANEL_PORT" "$password"
+      if (( private_notice ));then private_tls_notice;fi
     else
       [[ -n "$URL" && -n "$ID" && -n "$ENROLLMENT" && -n "$CA_HEX" ]] || { echo "Use the installation command generated in Nodes.";exit 1; }
       AGENT_PORT=$(choose_port "${AGENT_PORT:-$PANEL_PORT}")
       "$BIN" init-node --config "$AGENT/config.json" --panel-url "$URL" --id "$ID" --enrollment "$ENROLLMENT" --ca-hex "$CA_HEX" --port "$AGENT_PORT"
       agent_unit
       retirement_units
+      progress 80
       start_units yas-tunnel-agent.service
-      say "Node service installed; check enrollment in the web panel"
-      printf 'Node port: %s (local health + tunnel-only speed test)\nPanel: %s\n' "$AGENT_PORT" "$URL"
+      quiet_finish
+      printf 'Node installed. Check enrollment in the panel.\nNode port: %s\nPanel: %s\n' "$AGENT_PORT" "$URL"
     fi
     ;;
   update)
     [[ -x "$BIN" && -e "$AGENT/config.json" ]] || { echo "Nothing installed.";exit 1; }
+    quiet_start
+    install_performance
+    performance_units
+    progress 25
     cp -a "$BIN" "$BIN.previous"
     download
     "$BIN" version
+    progress 60
     if [[ ! -e "$PANEL/panel.json" ]];then retirement_units;fi
     failed=0
     if [[ -e "$PANEL/panel.json" ]];then systemctl restart yas-tunnel-panel.service || failed=1;fi
@@ -392,17 +475,23 @@ case "$MODE" in
       echo "Update failed; previous executable restored. Inspect service logs." >&2;exit 1
     fi
     rm -f "$BIN.previous"
-    say 'Update installed. Existing configuration and node credentials retained; tunnel connectivity may briefly restart.'
+    progress 85
+    private_notice=0
     if [[ -e "$PANEL/panel.json" ]];then
       HOST=$(host_from_config)
-      printf 'Panel URL: https://%s:%s\n' "$(display_host)" "$(python3 -c 'import json; print(json.load(open("/var/lib/yas-tunnel/panel/panel.json"))["bind_port"])')"
-      echo "Your existing password is unchanged; username is no longer required."
+      PANEL_PORT=$(python3 -c 'import json; print(json.load(open("/var/lib/yas-tunnel/panel/panel.json"))["bind_port"])')
       if [[ "$TLS_MODE" != private ]] && ! systemctl is-active --quiet yas-tunnel-tls-renew.timer;then
         sleep 6
         if agents_ready_for_tls;then
-          if ! enable_public_tls;then private_tls_notice;fi
+          if ! enable_public_tls;then private_notice=1;fi
         fi
       fi
+      quiet_finish
+      printf 'Panel URL: https://%s:%s\nPassword: unchanged\n' "$(display_host)" "$PANEL_PORT"
+      if (( private_notice ));then private_tls_notice;fi
+    else
+      quiet_finish
+      echo 'Node updated. Existing configuration retained.'
     fi
     ;;
   tls)
@@ -417,11 +506,7 @@ case "$MODE" in
     [[ ! -e "$DATA/performance-state.json" ]] || { echo "A profile already exists. Restore it first.";exit 1; }
     echo "This changes host-wide TCP settings, including other services. Existing active qdiscs are not replaced."
     [[ "$(ask 'Apply optional tuning? Type YES: ')" == YES ]] || { echo "Cancelled.";exit 1; }
-    tmp=$(mktemp -d)
-    trap 'rm -rf -- "$tmp"' EXIT
-    curl -fsSL --retry 3 "https://raw.githubusercontent.com/yas-xray/yas-tunnel/v0.3.0/network-tuning.py" -o "$tmp/performance.py"
-    printf '%s  %s\n' 'a3a980e1f7dd797401df0596652bd618b962c7848ddca2c360f4d9afa31f6635' "$tmp/performance.py" | sha256sum --strict -c -
-    install -m 0700 "$tmp/performance.py" "$DATA/performance.py"
+    install_performance
     python3 "$DATA/performance.py" apply
     ;;
   restore-tuning)
@@ -447,7 +532,10 @@ case "$MODE" in
     systemctl stop yas-tunnel-tls-renew.service 2>/dev/null || true
     systemctl disable --now yas-tunnel-agent.service
     "$BIN" cleanup --dir "$AGENT"
+    systemctl disable --now yas-tunnel-performance.path 2>/dev/null || true
+    systemctl stop yas-tunnel-performance.service 2>/dev/null || true
     if [[ -f "$DATA/performance-state.json" ]];then python3 "$DATA/performance.py" restore;fi
+    rm -f /etc/systemd/system/yas-tunnel-performance.path /etc/systemd/system/yas-tunnel-performance.service
     systemctl disable --now yas-tunnel-panel.service
     # Remove only our dedicated units/files, never shared packages or arbitrary routes.
     systemctl disable --now yas-tunnel-retire.path 2>/dev/null || true

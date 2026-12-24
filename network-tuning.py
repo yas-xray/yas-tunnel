@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opt-in host TCP tuning; snapshot and restore only our own changes."""
+import fcntl
 import json
 import os
 import subprocess
@@ -10,6 +11,9 @@ from pathlib import Path
 STATE = Path("/var/lib/yas-tunnel/performance-state.json")
 CONF = Path("/etc/sysctl.d/90-yas-tunnel-performance.conf")
 MODULE = Path("/etc/modules-load.d/yas-tunnel-bbr.conf")
+REQUEST = STATE.parent / "agent/performance-request.json"
+STATUS = STATE.parent / "agent/performance-status.json"
+LOCK = STATE.parent / "performance.lock"
 
 def exists(path):
     return os.path.lexists(path)
@@ -24,14 +28,15 @@ def write(key, value):
     p = subprocess.run(["sysctl", "-w", f"{key}={value}"], capture_output=True, text=True)
     return p.returncode == 0 and read(key) == value
 
-def save(state):
-    fd, path = tempfile.mkstemp(dir=STATE.parent, prefix=".performance-")
+def save(state, destination=None):
+    destination = destination or STATE
+    fd, path = tempfile.mkstemp(dir=destination.parent, prefix=".performance-")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(state, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(path, STATE)
+        os.replace(path, destination)
     finally:
         if os.path.exists(path):
             os.unlink(path)
@@ -127,10 +132,43 @@ def restore():
     STATE.unlink()
     print("Managed performance profile restored. BBR module is not unloaded.")
 
-if __name__ == "__main__":
-    if os.geteuid() or len(sys.argv)!=2 or sys.argv[1] not in ("apply","restore"):
-        sys.exit("Run as root: network-tuning.py apply|restore")
+def sync():
+    # The authenticated agent can request only an on/off policy and revision.
+    # No shell commands, sysctl keys, or paths are accepted from the network.
+    policy = json.loads(REQUEST.read_text())
+    if (set(policy) != {"enabled", "revision"} or type(policy["enabled"]) is not bool
+            or type(policy["revision"]) is not int or not 1 <= policy["revision"] <= 2**64-1):
+        raise RuntimeError("Invalid optimization policy.")
+    error = None
     try:
-        (apply if sys.argv[1]=="apply" else restore)()
+        if policy["enabled"]:
+            if not exists(STATE):
+                apply()
+            state = json.loads(STATE.read_text())
+            for path, key in [(CONF,"config"),(MODULE,"module")]:
+                expected = state[key]
+                if (expected is not None and (not exists(path) or path.is_symlink() or path.read_text()!=expected)
+                        or expected is None and exists(path)):
+                    raise RuntimeError(f"Existing profile is incomplete or modified: {path}. Restore or inspect it first.")
+            if state["config"] is None:
+                raise RuntimeError("Incomplete performance snapshot; restore before applying.")
+            if any(read(k) != c["after"] for k,c in state["values"].items()):
+                raise RuntimeError("Some managed settings differ from the saved profile; external changes were preserved.")
+        else:
+            restore()
+    except Exception as e:
+        error = str(e)
+    save({"policy":policy,"error":error}, STATUS)
+    if error:
+        print(error, file=sys.stderr)
+
+if __name__ == "__main__":
+    if os.geteuid() or len(sys.argv)!=2 or sys.argv[1] not in ("apply","restore","sync"):
+        sys.exit("Run as root: network-tuning.py apply|restore|sync")
+    try:
+        # Serialize CLI changes and web policy requests.
+        with LOCK.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            {"apply":apply,"restore":restore,"sync":sync}[sys.argv[1]]()
     except Exception as e:
         sys.exit(str(e))

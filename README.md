@@ -2,7 +2,7 @@
 
 Centralized web management for Linux tunnels.
 
-> **Development preview (v0.3.0)** — install commands require release assets to be
+> **Development preview (v0.3.1)** — install commands require release assets to be
 > published first. Test on disposable servers before using on a live network.
 
 ## Features
@@ -21,13 +21,13 @@ Centralized web management for Linux tunnels.
 
 Requirements: Debian/Ubuntu, systemd, root/sudo, an assigned public IPv4 or IPv6 address, compatible
 Linux networking modules. Build artifacts target amd64 and arm64; see the release.
-Download the installer and inspect it before running it.
+Install using the following command. You can inspect the downloaded script separately before running it.
 
 ```bash
-curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
-less yas-tunnel-install.sh
-sudo bash yas-tunnel-install.sh
+curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh && sudo bash yas-tunnel-install.sh
 ```
+
+Installation and updates show a milestone-based progress bar. On failure, a private diagnostic log path is displayed. The existing password is not changed on update.
 
 The English menu provides **Install web panel**, **Update web panel**, and **Completely remove web panel**. Direct subcommands remain supported for automation and node enrollment.
 
@@ -81,18 +81,20 @@ Do not assume the tunnel provides confidentiality or anonymity.
 
 ## Optional performance profile
 
-On each installed server, run `sudo bash yas-tunnel-install.sh tune` and confirm
-with YES to enable the host-wide TCP profile (BBR when available, FQ default qdisc,
-RAM-aware buffers up to 64 MiB, MTU probing and queue settings).
+In **Settings → Network optimization**, enable the global switch and confirm.
+The stored policy applies to the main server and every current or future node
+after it connects and runs a compatible agent. Disable it to restore settings
+managed by yas-tunnel. Offline nodes apply the latest policy when they reconnect.
+The optional host-wide TCP profile includes BBR when available, FQ default qdisc,
+RAM-aware buffers up to 64 MiB, MTU probing and queue settings.
 It affects other services and does not guarantee higher throughput. Existing active
-qdiscs, routes and firewall rules are not replaced. Use
-`sudo bash yas-tunnel-install.sh restore-tuning` to restore managed values.
+qdiscs, routes and firewall rules are not replaced. The legacy CLI modes `tune` and `restore-tuning` remain available; when a global policy is set it takes precedence.
 Uninstall also attempts to restore the profile before deleting its snapshot.
 
 ## Speed tests and recovery
 
 A test runs ICMP measurements over the direct and tunnel paths, and four iperf3
-throughput runs (one stream for 5 seconds and eight streams for 10 seconds in each direction). The origin is selected automatically from the tunnel configuration. The panel displays progress and can cancel tests; concurrent tests sharing an endpoint are rejected. The receiver-confirmed throughput is saved in the panel. Expect real bandwidth usage. The variation reported by ping is ICMP RTT
+throughput runs (one stream for 5 seconds and eight streams for 10 seconds in each direction). The origin is selected automatically from the tunnel configuration. The panel displays progress and can cancel tests; concurrent tests sharing an endpoint are rejected. The receiver-confirmed throughput is saved in the panel. Clear history removes all finished results without interrupting active tests. Expect real bandwidth usage. The variation reported by ping is ICMP RTT
 variation, not UDP one-way jitter.
 
 Safe Auto Mode checks and restores owned interface configuration with a cooldown.
@@ -107,7 +109,7 @@ this repository and checked against its SHA-256 manifest.
 ```bash
 curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
 sudo bash yas-tunnel-install.sh update
-# After all enrolled nodes are on v0.3.0, enable trusted IP TLS on an existing panel:
+# After all enrolled nodes are on v0.3.1, enable trusted IP TLS on an existing panel:
 sudo bash yas-tunnel-install.sh tls
 # To remove services AND settings (confirmation required):
 sudo bash yas-tunnel-install.sh uninstall
