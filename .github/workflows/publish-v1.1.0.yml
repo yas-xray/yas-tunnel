@@ -1,0 +1,21 @@
+name: Publish v1.1.0
+on:
+  push:
+    branches: [delivery-v1.1.0]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat release-bundle/part-* > release.zip
+          sha256sum --strict -c release-bundle/archive.sha256
+          unzip -q release.zip -d dist
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          gh release create v1.1.0 dist/SHA256SUMS dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz dist/UDP-ENGINE-SOURCE.tar.gz dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 dist/yas-udp-engine-linux-amd64 dist/yas-udp-engine-linux-arm64 --target 149100214a63d6cf348ce5353d51181159fb3149 --title "yas-tunnel v1.1.0" --latest --notes "udp-stealth Direct/Reverse, editable tunnels, transport comparison, improved GRE/UDP/TCP, shorter enrollment and optional NAT settings. Update the panel and all nodes; back up settings first."
