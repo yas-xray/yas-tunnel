@@ -4,11 +4,10 @@ A lightweight web-based tunnel manager for Linux, written in Rust.
 
 ## Installation
 
-Debian / Ubuntu with systemd (amd64, arm64).
+Debian / Ubuntu with systemd (amd64, arm64). Run as root.
 
 ```bash
-curl -fsSLo yas-tunnel-install.sh https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh
-sudo bash yas-tunnel-install.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh)
 ```
 
 Use the installer menu to install, update or remove yas-tunnel. Review the script before running it.
