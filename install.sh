@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v1.1.0}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v1.1.1-rc.1}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
