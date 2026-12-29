@@ -1,0 +1,40 @@
+name: Publish v1.1.1-rc.3
+on:
+  push:
+    branches: [delivery-v1.1.1-rc.3]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reassemble and verify tested artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            cat release-bundle/"$arch"-part-* > "$arch.zip"
+          done
+          printf '%s  %s\n' 'f56023782236d91e9e24a20afa474083457de40e89e918d1e12736e190070457' amd64.zip 'e52fbd6eb58b6dacbca613d1ac79c7e5fae8e602c4118e2ad76493c8e68a133f' arm64.zip | sha256sum --strict -c -
+          unzip -q amd64.zip -d dist
+          unzip -q arm64.zip -d dist
+          cd dist
+          cat SHA256SUMS-amd64 SHA256SUMS-arm64 > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+          test -s UDP-ENGINE-SOURCE.tar.gz
+          tar -tzf UDP-ENGINE-SOURCE.tar.gz >/dev/null
+          chmod 755 yas-tunnel-linux-* yas-udp-engine-linux-* yas-udp-speed-linux-*
+      - name: Publish tested prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.1.1-rc.3 \
+            --target '0058ef6aa4afece18aa802a1a3486729466002bc' --prerelease \
+            --title 'yas-tunnel v1.1.1-rc.3' --notes-file release-bundle/NOTES.md \
+            dist/SHA256SUMS dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 \
+            dist/yas-udp-engine-linux-amd64 dist/yas-udp-engine-linux-arm64 \
+            dist/yas-udp-speed-linux-amd64 dist/yas-udp-speed-linux-arm64 \
+            dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz \
+            dist/UDP-ENGINE-SOURCE.tar.gz
