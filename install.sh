@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v1.1.1-rc.3}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v1.1.1-rc.4}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -155,6 +155,8 @@ download() (
     if [[ "$RELEASE_TAG" != v1.0.0 ]];then
     curl -fsSL --retry 3 "$RELEASE/$sidecar" -o "$tmp/$sidecar"
     case "$RELEASE_TAG/$ARCH" in
+      v1.1.1-rc.4/amd64) engine_hash=afcaec3753571b225a6ce7b0f539b3f11156480a3d5e3b0e1efc25edc33f9d0f;speed_hash=437f212aaeb0cb2fa0c3dce5b98c7a65cb0bb47906589424d8700ba4349f80a4;;
+      v1.1.1-rc.4/arm64) engine_hash=03d17ef3ee8337c9cebc3111c6af50257f3b7045af4b9b2711e2bac33cd4dcf0;speed_hash=84d9cacdc0fc995b3f6f1650d0b97b039cb17f2dec165b92a392e571166dadd9;;
       v1.1.1-rc.3/amd64) engine_hash=afcaec3753571b225a6ce7b0f539b3f11156480a3d5e3b0e1efc25edc33f9d0f;speed_hash=49bb3f6e672bf23aafe06d1e8d8eb7b7b8e7973ab6e7887aa636983247b79711;;
       v1.1.1-rc.3/arm64) engine_hash=03d17ef3ee8337c9cebc3111c6af50257f3b7045af4b9b2711e2bac33cd4dcf0;speed_hash=14a0f80258a82bc8287e828865c886c93e694f51818111c36c3423fdd19e08c7;;
       v1.1.1-rc.2/amd64) engine_hash=df58ebf3884445e71d90f3c74258fb2e084aa089401510a08e4d8a76afc90c26;;
@@ -169,7 +171,7 @@ download() (
     install -m 0755 "$tmp/$sidecar" "$ENGINE.new"
     "$ENGINE.new" -selftest
     fi
-    if [[ "$RELEASE_TAG" == v1.1.1-rc.3 ]];then
+    if [[ "$RELEASE_TAG" == v1.1.1-rc.3 || "$RELEASE_TAG" == v1.1.1-rc.4 ]];then
         curl -fsSL --retry 3 "$RELEASE/$speedasset" -o "$tmp/$speedasset"
         printf '%s  %s\n' "$speed_hash" "$speedasset" > "$tmp/speed-check"
         (cd "$tmp" && sha256sum --strict -c speed-check)
@@ -179,7 +181,7 @@ download() (
     install -m 0755 "$tmp/$asset" "$BIN.new"
     "$BIN.new" version
     if [[ "$RELEASE_TAG" != v1.0.0 ]];then mv -f "$ENGINE.new" "$ENGINE";fi
-    if [[ "$RELEASE_TAG" == v1.1.1-rc.3 ]];then mv -f "$SPEED_ENGINE.new" "$SPEED_ENGINE";fi
+    if [[ "$RELEASE_TAG" == v1.1.1-rc.3 || "$RELEASE_TAG" == v1.1.1-rc.4 ]];then mv -f "$SPEED_ENGINE.new" "$SPEED_ENGINE";fi
     mv -f "$BIN.new" "$BIN"
 )
 install_performance() (
