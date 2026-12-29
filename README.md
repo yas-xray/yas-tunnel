@@ -7,7 +7,7 @@ A lightweight web-based tunnel manager for Linux, written in Rust.
 Debian / Ubuntu with systemd (amd64, arm64). Run as root.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yas-xray/yas-tunnel/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yas-xray/yas-tunnel/v1.1.1-rc.2/install.sh)
 ```
 
 ## Features
@@ -29,5 +29,8 @@ Run the installer on the panel and each node, then select Update. Back up your s
 NAT options are optional. If automatic address detection fails, provide the forwarded public address and port. Raw GRE requires protocol 47 support.
 
 The panel requires HTTPS. Raw GRE, FOU and TCP TUN payloads are not encrypted.
+
+Based on C-Tunnel by CIAUB
+https://github.com/CIAUB/C-Tunnel
 
 [Releases](https://github.com/yas-xray/yas-tunnel/releases) · [Third-party notices](NOTICE.md)

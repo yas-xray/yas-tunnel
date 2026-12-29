@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 umask 077
 REPO='https://github.com/yas-xray/yas-tunnel'
-RELEASE_TAG=${YAS_RELEASE_TAG:-v1.1.1-rc.1}
+RELEASE_TAG=${YAS_RELEASE_TAG:-v1.1.1-rc.2}
 if [[ -n "$RELEASE_TAG" ]];then
     [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || { echo "Invalid release tag."; exit 1; }
     RELEASE="$REPO/releases/download/$RELEASE_TAG"
@@ -11,6 +11,9 @@ else
 fi
 DATA=/var/lib/yas-tunnel
 BIN=/usr/local/bin/yas-tunnel
+ENGINE=/usr/local/libexec/yas-tunnel-udp-engine
+UPDATE_ARMED=0
+ENGINE_WAS_PRESENT=0
 PANEL="$DATA/panel"
 AGENT="$DATA/agent"
 MODE=${1:-menu}
@@ -76,8 +79,39 @@ progress(){
         printf 'YAS TUNNEL  [%s%s] %3d%%\n' "${filled// /#}" "${empty// /-}" "$percent" >&3
     fi
 }
+rollback_update(){
+    local restart=0
+    if [[ -f "$BIN.previous" ]];then
+        if ! cmp -s "$BIN" "$BIN.previous";then restart=1;fi
+        mv -f "$BIN.previous" "$BIN"
+    fi
+    if (( ENGINE_WAS_PRESENT ));then
+        if [[ -f "$ENGINE.previous" ]];then
+            if ! cmp -s "$ENGINE" "$ENGINE.previous";then restart=1;fi
+            mv -f "$ENGINE.previous" "$ENGINE"
+        fi
+    elif [[ -e "$ENGINE" ]];then
+        rm -f "$ENGINE"
+        restart=1
+    fi
+    if [[ -f "$DATA/agent-unit.previous" ]];then
+        mv -f "$DATA/agent-unit.previous" /etc/systemd/system/yas-tunnel-agent.service
+        systemctl daemon-reload || true
+        restart=1
+    fi
+    rm -f "$BIN.new" "$ENGINE.new"
+    if (( restart ));then
+        if [[ -e "$PANEL/panel.json" ]];then systemctl restart yas-tunnel-panel.service || true;fi
+        systemctl restart yas-tunnel-agent.service || true
+    fi
+    UPDATE_ARMED=0
+}
 quiet_failure(){
     local rc=$?
+    if (( rc != 0 && UPDATE_ARMED ));then
+        rollback_update
+        printf '\nPrevious executables restored.\n' >&4
+    fi
     if (( rc != 0 ));then
         printf '\nOperation failed. Private diagnostic log: %s\n' "$RUN_LOG" >&4
         if [[ "$MODE" == panel && -n ${password:-} && -f "$PANEL/panel.json" ]];then
@@ -109,17 +143,22 @@ download() (
     (cd "$tmp" && sha256sum --strict -c check)
     if [[ "$RELEASE_TAG" != v1.0.0 ]];then
     curl -fsSL --retry 3 "$RELEASE/$sidecar" -o "$tmp/$sidecar"
-    case "$ARCH" in
-      amd64) engine_hash=57867acc4d9599c66759e89c07e83204f43780ba033e0869485a27baed66c740;;
-      arm64) engine_hash=c669a899f7f74a2b9e533aa54f3837e79d8f36b3553377ed2b31ce9277179206;;
+    case "$RELEASE_TAG/$ARCH" in
+      v1.1.1-rc.2/amd64) engine_hash=df58ebf3884445e71d90f3c74258fb2e084aa089401510a08e4d8a76afc90c26;;
+      v1.1.1-rc.2/arm64) engine_hash=52a376d1c62a89ad7047827b14d90bac276a030dbfd5fc8d21fbf4f8a9be22ce;;
+      v1.1.0/amd64|v1.1.1-rc.1/amd64) engine_hash=57867acc4d9599c66759e89c07e83204f43780ba033e0869485a27baed66c740;;
+      v1.1.0/arm64|v1.1.1-rc.1/arm64) engine_hash=c669a899f7f74a2b9e533aa54f3837e79d8f36b3553377ed2b31ce9277179206;;
+      *) echo "Unsupported UDP-engine release tag" >&2; return 1;;
     esac
     printf '%s  %s\n' "$engine_hash" "$sidecar" > "$tmp/engine-check"
     (cd "$tmp" && sha256sum --strict -c engine-check)
     install -d -m 0755 /usr/local/libexec
-    install -m 0755 "$tmp/$sidecar" /usr/local/libexec/yas-tunnel-udp-engine.new
-    mv -f /usr/local/libexec/yas-tunnel-udp-engine.new /usr/local/libexec/yas-tunnel-udp-engine
+    install -m 0755 "$tmp/$sidecar" "$ENGINE.new"
+    "$ENGINE.new" -selftest
     fi
     install -m 0755 "$tmp/$asset" "$BIN.new"
+    "$BIN.new" version
+    if [[ "$RELEASE_TAG" != v1.0.0 ]];then mv -f "$ENGINE.new" "$ENGINE";fi
     mv -f "$BIN.new" "$BIN"
 )
 install_performance() (
@@ -204,7 +243,7 @@ rm -f /etc/systemd/system/yas-tunnel-performance.path /etc/systemd/system/yas-tu
 "$BIN" retire-ack --config "$AGENT/config.json"
 systemctl disable --now yas-tunnel-retire.path
 rm -f /etc/systemd/system/yas-tunnel-agent.service /etc/systemd/system/yas-tunnel-retire.path /etc/systemd/system/yas-tunnel-retire.service
-rm -f "$BIN" "$BIN.previous" "$BIN.new" /usr/local/libexec/yas-tunnel-retire /usr/local/libexec/yas-tunnel-udp-engine /usr/local/libexec/yas-tunnel-udp-engine.new
+rm -f "$BIN" "$BIN.previous" "$BIN.new" /usr/local/libexec/yas-tunnel-retire /usr/local/libexec/yas-tunnel-udp-engine /usr/local/libexec/yas-tunnel-udp-engine.new /usr/local/libexec/yas-tunnel-udp-engine.previous
 rm -rf -- "$DATA"
 systemctl daemon-reload
 printf 'Remote node removed. Project: https://github.com/yas-xray/yas-tunnel\n'
@@ -524,6 +563,11 @@ case "$MODE" in
     performance_units
     progress 25
     cp -a "$BIN" "$BIN.previous"
+    if [[ -f "$ENGINE" ]];then
+        cp -a "$ENGINE" "$ENGINE.previous"
+        ENGINE_WAS_PRESENT=1
+    fi
+    UPDATE_ARMED=1
     download
     "$BIN" version
     progress 60
@@ -536,10 +580,10 @@ case "$MODE" in
     systemctl restart yas-tunnel-agent.service || failed=1
     sleep 2
     if (( failed )) || ! systemctl is-active --quiet yas-tunnel-agent.service || { [[ -e "$PANEL/panel.json" ]] && ! systemctl is-active --quiet yas-tunnel-panel.service; };then
-      mv "$BIN.previous" "$BIN"; if [[ -f "$DATA/agent-unit.previous" ]];then mv "$DATA/agent-unit.previous" /etc/systemd/system/yas-tunnel-agent.service; systemctl daemon-reload; fi;systemctl try-restart yas-tunnel-panel.service yas-tunnel-agent.service || true
-      echo "Update failed; previous executable restored. Inspect service logs." >&2;exit 1
+      echo "Update failed. Inspect service logs." >&2;exit 1
     fi
-    rm -f "$BIN.previous" "$DATA/agent-unit.previous"
+    UPDATE_ARMED=0
+    rm -f "$BIN.previous" "$DATA/agent-unit.previous" "$ENGINE.previous"
     progress 85
     private_notice=0
     if [[ -e "$PANEL/panel.json" ]];then
@@ -604,7 +648,7 @@ case "$MODE" in
     systemctl disable --now yas-tunnel-panel.service
     # Remove only our dedicated units/files, never shared packages or arbitrary routes.
     systemctl disable --now yas-tunnel-retire.path 2>/dev/null || true
-    rm -f /etc/systemd/system/yas-tunnel-agent.service /etc/systemd/system/yas-tunnel-panel.service /etc/systemd/system/yas-tunnel-tls-renew.service /etc/systemd/system/yas-tunnel-tls-renew.timer /etc/systemd/system/yas-tunnel-retire.path /etc/systemd/system/yas-tunnel-retire.service "$BIN" "$BIN.previous" "$BIN.new" /usr/local/libexec/yas-tunnel-retire /usr/local/libexec/yas-tunnel-udp-engine /usr/local/libexec/yas-tunnel-udp-engine.new
+    rm -f /etc/systemd/system/yas-tunnel-agent.service /etc/systemd/system/yas-tunnel-panel.service /etc/systemd/system/yas-tunnel-tls-renew.service /etc/systemd/system/yas-tunnel-tls-renew.timer /etc/systemd/system/yas-tunnel-retire.path /etc/systemd/system/yas-tunnel-retire.service "$BIN" "$BIN.previous" "$BIN.new" /usr/local/libexec/yas-tunnel-retire /usr/local/libexec/yas-tunnel-udp-engine /usr/local/libexec/yas-tunnel-udp-engine.new /usr/local/libexec/yas-tunnel-udp-engine.previous
     if [[ -f "$DATA/panel-user-created" ]] && [[ "$(id -u yas-panel 2>/dev/null)" == "$(cat "$DATA/panel-user-created")" ]];then
       userdel yas-panel
     fi

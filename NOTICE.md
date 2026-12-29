@@ -4,8 +4,8 @@ This is the public distribution directory for yas-tunnel, maintained by yas-xray
 The core Rust source is not part of this repository. Upstream components retain
 their licenses and notices, included with the release assets.
 
-The udp-stealth carrier uses the unmodified upstream v2.2.1 engine, distributed
-as a separate binary with its corresponding source and license notices.
+The udp-stealth carrier uses a modified upstream v2.2.1 engine, distributed
+as a separate binary with its complete corresponding modified source and license notices.
 
 Based on C-Tunnel by CIAUB
 https://github.com/CIAUB/C-Tunnel
