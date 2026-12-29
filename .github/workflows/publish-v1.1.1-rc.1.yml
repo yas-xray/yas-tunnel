@@ -1,0 +1,31 @@
+name: Publish v1.1.1-rc.1
+on:
+  push:
+    branches: [delivery-v1.1.1-rc.1]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          mkdir -p dist
+          cd release-bundle
+          for arch in amd64 arm64; do
+            cat "$arch"-part-* > "$arch.zip"
+          done
+          sha256sum --strict -c archive.sha256
+          unzip -o amd64.zip -d ../dist
+          unzip -o arm64.zip -d ../dist
+          cd ..
+          gh release download v1.1.0 -p 'yas-udp-engine-linux-*' -p 'UDP-ENGINE-SOURCE.tar.gz' -D dist
+          cd dist
+          cat SHA256SUMS-amd64 SHA256SUMS-arm64 > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+          echo '165f3fceef288ee9a7e9133a10efa5ddce3906e38c400f0d77a9caae03d13b3b  UDP-ENGINE-SOURCE.tar.gz' | sha256sum --strict -c -
+          gh release create v1.1.1-rc.1 SHA256SUMS THIRD-PARTY-NOTICES-amd64.tar.gz THIRD-PARTY-NOTICES-arm64.tar.gz UDP-ENGINE-SOURCE.tar.gz yas-tunnel-linux-amd64 yas-tunnel-linux-arm64 yas-udp-engine-linux-amd64 yas-udp-engine-linux-arm64 --target e7cb8730dadf89df0bb00f45e7d27544127b6188 --prerelease --title "yas-tunnel v1.1.1-rc.1" --notes "Performance candidate: selectable profiles, GRE path MTU, FOU flow hashing, TCP carrier windows. Test on both endpoints before promoting."
