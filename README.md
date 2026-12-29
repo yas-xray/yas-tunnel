@@ -7,7 +7,7 @@ A lightweight web-based tunnel manager for Linux, written in Rust.
 Debian / Ubuntu with systemd (amd64, arm64). Run as root.
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/yas-xray/yas-tunnel/v1.1.1-rc.2/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yas-xray/yas-tunnel/v1.1.1-rc.3/install.sh)
 ```
 
 ## Features
