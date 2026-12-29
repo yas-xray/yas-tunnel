@@ -1,0 +1,46 @@
+name: Publish v1.1.1-rc.5
+on:
+  push:
+    branches: [delivery-v1.1.1-rc.5]
+    paths: ['release-bundle/READY']
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reassemble and verify tested artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            cat release-bundle/"$arch"-part-* > "$arch.zip"
+          done
+          printf '%s  %s\n' '9e139be0b538f3695f3aca392fce3b82aa6bf50102ad4ec6f84e04d481f75a57' amd64.zip 'b39dd1955e4c4b586448f25bf374c4431b11860cefc59fbd7d2b9b0b83ed038f' arm64.zip | sha256sum --strict -c -
+          unzip -q amd64.zip -d dist
+          unzip -q arm64.zip -d dist
+          # The exact original carrier binaries are unchanged from rc.3.
+          gh release download v1.1.1-rc.4 --repo yas-xray/yas-tunnel -p 'yas-udp-engine-linux-*' -D dist
+          cd dist
+          cat SHA256SUMS-amd64 SHA256SUMS-arm64 > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+          echo 'afcaec3753571b225a6ce7b0f539b3f11156480a3d5e3b0e1efc25edc33f9d0f  yas-udp-engine-linux-amd64' | sha256sum --strict -c -
+          echo '03d17ef3ee8337c9cebc3111c6af50257f3b7045af4b9b2711e2bac33cd4dcf0  yas-udp-engine-linux-arm64' | sha256sum --strict -c -
+          test -s UDP-ENGINE-SOURCE.tar.gz
+          tar -tzf UDP-ENGINE-SOURCE.tar.gz >/dev/null
+          chmod 755 yas-tunnel-linux-* yas-udp-engine-linux-* yas-udp-speed-linux-*
+      - name: Publish tested prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.1.1-rc.5 \
+            --target '9c65e08ed43f1457cabc2aede03c1ac2726e34f7' --prerelease \
+            --title 'yas-tunnel v1.1.1-rc.5' --notes-file release-bundle/NOTES.md \
+            dist/SHA256SUMS dist/yas-tunnel-linux-amd64 dist/yas-tunnel-linux-arm64 \
+            dist/yas-udp-engine-linux-amd64 dist/yas-udp-engine-linux-arm64 \
+            dist/yas-udp-speed-linux-amd64 dist/yas-udp-speed-linux-arm64 \
+            dist/THIRD-PARTY-NOTICES-amd64.tar.gz dist/THIRD-PARTY-NOTICES-arm64.tar.gz \
+            dist/UDP-ENGINE-SOURCE.tar.gz
